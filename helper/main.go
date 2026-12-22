@@ -8,7 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"image"
-	"image/jpeg"
 	_ "image/png"
 	"io"
 	"os"
@@ -37,6 +36,7 @@ type helperEvent struct {
 	Event   string       `json:"event"`
 	Message string       `json:"message,omitempty"`
 	Text    string       `json:"text,omitempty"`
+	URL     string       `json:"url,omitempty"`
 	Camera  *cameraInfo  `json:"camera,omitempty"`
 	Count   int          `json:"count,omitempty"`
 	Cameras []cameraInfo `json:"cameras,omitempty"`
@@ -280,7 +280,7 @@ func decodeQR(img image.Image) string {
 	return result.GetText()
 }
 
-func writePreview(path string, img image.Image, quality int) error {
+func writePreviewBytes(path string, jpg []byte) error {
 	if path == "" {
 		return nil
 	}
@@ -288,19 +288,9 @@ func writePreview(path string, img image.Image, quality int) error {
 		return err
 	}
 	tmp := path + ".tmp"
-	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
+	if err := os.WriteFile(tmp, jpg, 0o600); err != nil {
+		_ = os.Remove(tmp)
 		return err
-	}
-	encErr := jpeg.Encode(file, img, &jpeg.Options{Quality: quality})
-	closeErr := file.Close()
-	if encErr != nil {
-		_ = os.Remove(tmp)
-		return encErr
-	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return closeErr
 	}
 	return os.Rename(tmp, path)
 }
@@ -424,7 +414,7 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 		return err
 	}
 	if camera.Backend == "braun" {
-		return runBraunScan(camera, len(cameras), previewPath, fps)
+		return runBraunScan(camera, len(cameras), previewPath, width, height)
 	}
 	if width <= 0 || height <= 0 || fps <= 0 {
 		return errors.New("invalid capture size or frame rate")
@@ -437,6 +427,14 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 			_ = os.Remove(previewPath)
 		}()
 	}
+	hub, err := startMJPEGHub()
+	if err != nil {
+		emit(helperEvent{Event: "error", Message: err.Error()})
+		return err
+	}
+	defer hub.Close()
+	qr := newQRWorker()
+	defer qr.Close()
 
 	readPipe, writePipe, err := os.Pipe()
 	if err != nil {
@@ -471,6 +469,7 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 	}()
 
 	emit(helperEvent{Event: "ready", Camera: &camera, Count: len(cameras)})
+	emit(helperEvent{Event: "stream", URL: hub.url})
 
 	frameSize := width * height * 4
 	frame := make([]byte, frameSize)
@@ -478,6 +477,7 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 	lastText := ""
 	var lastTextAt time.Time
 	var lastPreviewAt time.Time
+	var lastQRSubmit time.Time
 	var previewEmitted bool
 
 	for {
@@ -500,23 +500,39 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 			Rect:   image.Rect(0, 0, width, height),
 		}
 		now := time.Now()
-		if previewPath != "" && (lastPreviewAt.IsZero() || now.Sub(lastPreviewAt) >= 200*time.Millisecond) {
-			if err := writePreview(previewPath, img, 70); err == nil {
-				lastPreviewAt = now
-				if !previewEmitted {
-					previewEmitted = true
-					emit(helperEvent{Event: "preview"})
+		if hub.HasClients() || previewPath != "" {
+			if jpg, err := encodeJPEGFrame(img, 60); err == nil {
+				hub.Publish(jpg)
+				if previewPath != "" && (lastPreviewAt.IsZero() || now.Sub(lastPreviewAt) >= 250*time.Millisecond) {
+					if writePreviewBytes(previewPath, jpg) == nil {
+						lastPreviewAt = now
+						if !previewEmitted {
+							previewEmitted = true
+							emit(helperEvent{Event: "preview"})
+						}
+					}
 				}
 			}
 		}
-		text := decodeQR(img)
-		if text != "" {
+		if lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond {
+			qr.Submit(frame, width, height)
+			lastQRSubmit = now
+		}
+		for {
+			text, ok := qr.Result()
+			if !ok {
+				break
+			}
+			if text == "" {
+				continue
+			}
 			if text != lastText {
 				emit(helperEvent{Event: "qr", Text: text})
 				lastText = text
 			}
-			lastTextAt = now
-		} else if lastText != "" && now.Sub(lastTextAt) > 2*time.Second {
+			lastTextAt = time.Now()
+		}
+		if lastText != "" && time.Since(lastTextAt) > 2*time.Second {
 			lastText = ""
 		}
 		if stopped.Load() {
@@ -551,7 +567,7 @@ func main() {
 		previewFlag = flag.String("preview", "", "path for the latest JPEG preview frame")
 		widthFlag   = flag.Int("width", 640, "capture width")
 		heightFlag  = flag.Int("height", 480, "capture height")
-		fpsFlag     = flag.Int("fps", 4, "capture frame rate")
+		fpsFlag     = flag.Int("fps", 25, "capture frame rate")
 	)
 	flag.Parse()
 

@@ -175,7 +175,7 @@ func braunConnectSession() (int, error) {
 	return int(fd), nil
 }
 
-func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, fps int) error {
+func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWidth, outHeight int) error {
 	if previewPath != "" {
 		_ = os.Remove(previewPath)
 		_ = os.Remove(previewPath + ".tmp")
@@ -184,9 +184,17 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, fps in
 			_ = os.Remove(previewPath)
 		}()
 	}
-	if fps <= 0 {
-		fps = 4
+	if outWidth <= 0 || outHeight <= 0 {
+		outWidth, outHeight = 640, 480
 	}
+	hub, err := startMJPEGHub()
+	if err != nil {
+		emit(helperEvent{Event: "error", Message: err.Error()})
+		return err
+	}
+	defer hub.Close()
+	qr := newQRWorker()
+	defer qr.Close()
 	sock, err := braunConnectSession()
 	if err != nil {
 		emit(helperEvent{Event: "error", Message: "braun: " + err.Error()})
@@ -212,23 +220,27 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, fps in
 	}()
 
 	var (
-		mapped      []byte
-		slotBytes   int
-		slotCount   int
-		opened      bool
-		readySent   bool
-		previewSent bool
-		lastProcess time.Time
-		lastText    string
-		lastTextAt  time.Time
-		outFrame    []byte
+		mapped        []byte
+		slotBytes     int
+		slotCount     int
+		opened        bool
+		readySent     bool
+		previewSent   bool
+		lastPreviewAt time.Time
+		lastQRSubmit  time.Time
+		lastText      string
+		lastTextAt    time.Time
+		outFrame      []byte
+		srcWidth      int
+		srcHeight     int
+		scaleX        []int
+		frameCounter  int
 	)
 	defer func() {
 		if mapped != nil {
 			_ = unix.Munmap(mapped)
 		}
 	}()
-	frameInterval := time.Second / time.Duration(fps)
 
 	pollFds := []unix.PollFd{{Fd: int32(sock), Events: unix.POLLIN}}
 	for !stopped.Load() {
@@ -298,6 +310,7 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, fps in
 				if !readySent {
 					readySent = true
 					emit(helperEvent{Event: "ready", Camera: &camera, Count: cameraCount})
+					emit(helperEvent{Event: "stream", URL: hub.url})
 				}
 			case 2: // Frame
 				closeBraunFDs(pkt.fds, -1)
@@ -316,53 +329,87 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, fps in
 					_ = braunSend(sock, rel)
 					continue
 				}
-				now := time.Now()
-				shouldProcess := lastProcess.IsZero() || now.Sub(lastProcess) >= frameInterval
-				if !shouldProcess {
-					rel := make([]byte, 5)
-					rel[0] = 6
-					binary.LittleEndian.PutUint32(rel[1:], slot)
-					_ = braunSend(sock, rel)
-					continue
-				}
-				lastProcess = now
 				src := mapped[offset : offset+frameLen]
-				if cap(outFrame) < frameLen {
-					outFrame = make([]byte, frameLen)
-				} else {
-					outFrame = outFrame[:frameLen]
+				now := time.Now()
+				frameCounter++
+				previewDue := hub.HasClients() || previewPath != ""
+				if previewDue && previewPath == "" && frameCounter%5 == 4 {
+					previewDue = false
 				}
-				// braun previews are packed BGRA; image.NRGBA needs RGBA.
-				for i := 0; i+3 < frameLen; i += 4 {
-					outFrame[i] = src[i+2]
-					outFrame[i+1] = src[i+1]
-					outFrame[i+2] = src[i]
-					outFrame[i+3] = 255
+				needQR := lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond
+				var img *image.NRGBA
+				if previewDue || needQR {
+					if srcWidth != width || srcHeight != height || len(scaleX) != outWidth {
+						srcWidth, srcHeight = width, height
+						scaleX = make([]int, outWidth)
+						for x := 0; x < outWidth; x++ {
+							scaleX[x] = x * width / outWidth
+						}
+					}
+					dstLen := outWidth * outHeight * 4
+					if cap(outFrame) < dstLen {
+						outFrame = make([]byte, dstLen)
+					} else {
+						outFrame = outFrame[:dstLen]
+					}
+					// braun previews are packed BGRA; scale and convert to RGBA.
+					for y := 0; y < outHeight; y++ {
+						sy := y * height / outHeight
+						srcRow := src[sy*width*4:]
+						dstRow := outFrame[y*outWidth*4:]
+						for x := 0; x < outWidth; x++ {
+							s := srcRow[scaleX[x]*4:]
+							d := dstRow[x*4:]
+							d[0] = s[2]
+							d[1] = s[1]
+							d[2] = s[0]
+							d[3] = 255
+						}
+					}
+					img = &image.NRGBA{
+						Pix:    outFrame,
+						Stride: outWidth * 4,
+						Rect:   image.Rect(0, 0, outWidth, outHeight),
+					}
 				}
 				rel := make([]byte, 5)
 				rel[0] = 6
 				binary.LittleEndian.PutUint32(rel[1:], slot)
 				_ = braunSend(sock, rel)
 
-				img := &image.NRGBA{
-					Pix:    outFrame,
-					Stride: width * 4,
-					Rect:   image.Rect(0, 0, width, height),
-				}
-				if previewPath != "" {
-					if err := writePreview(previewPath, img, 70); err == nil && !previewSent {
-						previewSent = true
-						emit(helperEvent{Event: "preview"})
+				if img != nil && previewDue {
+					if jpg, err := encodeJPEGFrame(img, 60); err == nil {
+						hub.Publish(jpg)
+						if previewPath != "" && (lastPreviewAt.IsZero() || now.Sub(lastPreviewAt) >= 250*time.Millisecond) {
+							if writePreviewBytes(previewPath, jpg) == nil {
+								lastPreviewAt = now
+								if !previewSent {
+									previewSent = true
+									emit(helperEvent{Event: "preview"})
+								}
+							}
+						}
 					}
 				}
-				text := decodeQR(img)
-				if text != "" {
+				if img != nil && needQR {
+					qr.Submit(outFrame, outWidth, outHeight)
+					lastQRSubmit = now
+				}
+				for {
+					text, ok := qr.Result()
+					if !ok {
+						break
+					}
+					if text == "" {
+						continue
+					}
 					if text != lastText {
 						emit(helperEvent{Event: "qr", Text: text})
 						lastText = text
 					}
-					lastTextAt = now
-				} else if lastText != "" && now.Sub(lastTextAt) > 2*time.Second {
+					lastTextAt = time.Now()
+				}
+				if lastText != "" && time.Since(lastTextAt) > 2*time.Second {
 					lastText = ""
 				}
 			case 5: // Failed

@@ -1,8 +1,9 @@
 import QtQuick
-import Quickshell
+import QtMultimedia
 import Quickshell.Io
 import qs.Common
 import qs.DCommon.Widgets
+import qs.Modules.Settings.Widgets
 import qs.Services
 import qs.Widgets
 import "WifiQRFormat.js" as WifiQRFormat
@@ -12,34 +13,31 @@ Column {
 
     property bool active: false
     property string helperPath: ""
-    property string previewPath: ""
     property string cameraPreference: "auto"
     property bool scanning: false
     property bool _restartPending: false
+    property string streamUrl: ""
     property string statusText: defaultStatus
     property string activeCameraDescription: ""
     property string activeCameraFacing: ""
     property int cameraCount: 0
-    property int previewRevision: 0
     property string lastRejectedText: ""
-    property string _cleanupPath: ""
 
     readonly property string defaultStatus: I18n.trFor("wifiQRScanner", "Point the camera at a Wi-Fi QR code")
     readonly property string cameraButtonLabel: {
-        let facing = activeCameraFacing;
-        if (!facing && cameraPreference !== "auto")
-            facing = cameraPreference;
-        let label = facingLabel(facing);
+        const facing = activeCameraFacing || (cameraPreference === "rear" ? "rear" : (cameraPreference === "front" ? "front" : ""));
+        let label = facingText(facing);
         if (activeCameraDescription.length > 0)
             return label + " · " + activeCameraDescription;
         return label;
     }
 
     signal cameraPreferenceRequested(string preference)
+    signal dismissRequested
 
-    spacing: Theme.spacingS
+    spacing: Theme.spacingM
 
-    function facingLabel(facing) {
+    function facingText(facing) {
         if (facing === "front")
             return I18n.trFor("wifiQRScanner", "Front camera");
         if (facing === "rear")
@@ -51,12 +49,6 @@ Column {
         statusText = message;
         if (scanning)
             statusResetTimer.restart();
-    }
-
-    function cycleCamera() {
-        const current = activeCameraFacing || (cameraPreference === "rear" ? "rear" : "front");
-        const next = current === "front" ? "rear" : "front";
-        cameraPreferenceRequested(next);
     }
 
     function startScanning() {
@@ -71,43 +63,24 @@ Column {
             return;
         }
         if (helperPath.length === 0) {
-            statusText = I18n.trFor("wifiQRScanner", "Camera unavailable");
+            statusText = I18n.trFor("wifiQRScanner", "Camera helper is unavailable");
             return;
         }
         lastRejectedText = "";
-        activeCameraDescription = "";
-        activeCameraFacing = "";
-        cameraCount = 0;
-        previewRevision = 0;
         statusText = defaultStatus;
+        streamUrl = "";
         scanning = true;
-        previewTimer.stop();
+        statusResetTimer.stop();
         scanProcess.running = true;
     }
 
-    function cleanupPreview() {
-        const path = _cleanupPath.length > 0 ? _cleanupPath : previewPath;
-        if (path.length === 0)
-            return;
-        Quickshell.execDetached(["/usr/bin/rm", "-f", path, path + ".tmp"]);
-        Quickshell.execDetached(["/bin/sh", "-c", "sleep 0.35; /usr/bin/rm -f -- \"$@\"", "sh", path, path + ".tmp"]);
-    }
-
-    function startPreview() {
-        if (!scanning || previewRevision > 0)
-            return;
-        previewRevision = 1;
-    }
-
     function stopScanning() {
-        previewTimer.stop();
-        previewStartTimer.stop();
         statusResetTimer.stop();
+        player.stop();
+        streamUrl = "";
         if (scanProcess.running)
             scanProcess.running = false;
         scanning = false;
-        previewRevision = 0;
-        cleanupPreview();
     }
 
     function restartScanning() {
@@ -122,18 +95,17 @@ Column {
     }
 
     function handleProcessExit(exitCode) {
-        cleanupPreview();
         if (_restartPending) {
             _restartPending = false;
-            Qt.callLater(() => startScanning());
+            Qt.callLater(startScanning);
             return;
         }
         if (!scanning)
             return;
         scanning = false;
-        previewTimer.stop();
+        streamUrl = "";
+        player.stop();
         statusResetTimer.stop();
-        previewRevision = 0;
         if (statusText === defaultStatus || statusText.length === 0) {
             if (exitCode !== 0)
                 statusText = I18n.trFor("wifiQRScanner", "Camera stopped");
@@ -144,7 +116,7 @@ Column {
         let message;
         try {
             message = JSON.parse(line);
-        } catch (e) {
+        } catch (error) {
             console.warn("wifi-qr-camera: invalid output:", line);
             return;
         }
@@ -157,10 +129,11 @@ Column {
             cameraCount = message.count || 0;
             if (scanning)
                 statusText = defaultStatus;
-        } else if (message.event === "preview") {
+        } else if (message.event === "stream") {
             if (scanning) {
-                previewTimer.stop();
-                previewStartTimer.restart();
+                streamUrl = message.url || "";
+                if (streamUrl.length > 0)
+                    player.play();
             }
         } else if (message.event === "qr") {
             handleDecodedText(message.text || "");
@@ -168,8 +141,6 @@ Column {
             scanProcess.running = false;
             stopScanning();
             statusText = message.message || I18n.trFor("wifiQRScanner", "Camera unavailable");
-            if (statusText.indexOf("camera stream ended") >= 0)
-                statusText = I18n.trFor("wifiQRScanner", "Camera unavailable");
         }
     }
 
@@ -205,30 +176,37 @@ Column {
             }
             return;
         }
-        if (NetworkService.isWifiConnecting) {
-            showTransientStatus(I18n.trFor("wifiQRScanner", "A Wi-Fi connection is already in progress"));
-            return;
-        }
+
         lastRejectedText = "";
-        const known = (NetworkService.wifiNetworks || []).find(item => item.ssid === parsed.ssid);
-        const saved = (known?.saved ?? false) || (NetworkService.savedWifiNetworks || []).some(item => item.ssid === parsed.ssid);
+        const known = (NetworkService.wifiNetworks || []).find(network => network.ssid === parsed.ssid);
+        const saved = known?.saved === true || (NetworkService.savedWifiNetworks || []).some(network => network.ssid === parsed.ssid);
         if (parsed.secured && !parsed.password && !saved) {
             stopScanning();
-            statusText = I18n.trFor("wifiQRScanner", "Password required for %1").arg(parsed.ssid);
-            if (typeof PopoutService !== "undefined" && PopoutService && typeof PopoutService.showWifiPasswordModal === "function")
-                PopoutService.showWifiPasswordModal(parsed.ssid);
+            dismissRequested();
+            Qt.callLater(() => PopoutService.showWifiPasswordModal(parsed.ssid));
             return;
         }
         if (NetworkService.currentWifiSSID === parsed.ssid && NetworkService.wifiConnected) {
             stopScanning();
-            statusText = I18n.trFor("wifiQRScanner", "Already connected to %1").arg(parsed.ssid);
-            ToastService.showInfo(statusText);
+            ToastService.showInfo(I18n.trFor("wifiQRScanner", "Already connected to %1").arg(parsed.ssid));
+            dismissRequested();
             return;
         }
+        if (NetworkService.isWifiConnecting) {
+            showTransientStatus(I18n.trFor("wifiQRScanner", "A Wi-Fi connection is already in progress"));
+            return;
+        }
+
         stopScanning();
-        statusText = I18n.trFor("wifiQRScanner", "Connecting to %1").arg(parsed.ssid);
         NetworkService.connectToWifi(parsed.ssid, parsed.password, WifiQRFormat.connectionOptions(parsed));
-        ToastService.showInfo(statusText);
+        ToastService.showInfo(I18n.trFor("wifiQRScanner", "Connecting to %1").arg(parsed.ssid));
+        dismissRequested();
+    }
+
+    function cycleCamera() {
+        const current = activeCameraFacing || (cameraPreference === "rear" ? "rear" : "front");
+        const next = current === "front" ? "rear" : "front";
+        cameraPreferenceRequested(next);
     }
 
     onActiveChanged: {
@@ -241,16 +219,11 @@ Column {
     }
 
     onCameraPreferenceChanged: {
-        if (active) {
-            if (scanning)
-                restartScanning();
-        }
+        if (active && scanning)
+            restartScanning();
     }
 
-    onPreviewPathChanged: _cleanupPath = previewPath
-
     Component.onCompleted: {
-        _cleanupPath = previewPath;
         if (active)
             Qt.callLater(startScanning);
     }
@@ -260,39 +233,35 @@ Column {
         stopScanning();
     }
 
+    MediaPlayer {
+        id: player
+
+        source: root.streamUrl
+        videoOutput: videoOut
+        autoPlay: true
+        loops: MediaPlayer.Infinite
+        onErrorOccurred: (error, errorString) => {
+            if (!root.scanning || root.streamUrl.length === 0)
+                return;
+            console.warn("wifi-qr-camera: preview error:", error, errorString);
+            root.showTransientStatus(I18n.trFor("wifiQRScanner", "Camera preview unavailable"));
+        }
+    }
+
     Process {
         id: scanProcess
 
-        command: [root.helperPath, "--scan", "--prefer", root.cameraPreference, "--preview", root.previewPath]
-
+        command: [root.helperPath, "--scan", "--prefer", root.cameraPreference]
         stdout: SplitParser {
             onRead: line => root.handleHelperLine(line)
         }
-
         stderr: SplitParser {
             onRead: line => {
                 if (line.trim().length > 0)
                     console.warn("wifi-qr-camera:", line);
             }
         }
-
         onExited: exitCode => root.handleProcessExit(exitCode)
-    }
-
-    Timer {
-        id: previewStartTimer
-
-        interval: 120
-        repeat: false
-        onTriggered: root.startPreview()
-    }
-
-    Timer {
-        id: previewTimer
-
-        interval: 250
-        repeat: false
-        onTriggered: root.previewRevision++
     }
 
     Timer {
@@ -306,33 +275,24 @@ Column {
         }
     }
 
-    Rectangle {
+    RoundedClip {
         id: previewBox
 
-        width: parent.width
-        height: Math.min(Math.round(width * 0.68), 250)
-        radius: Theme.cornerRadius
-        color: Theme.surfaceContainerHigh
-        clip: true
+        width: root.width
+        height: Math.min(Math.round(root.width * 0.75), 320)
+        radius: Theme.cornerRadiusM
 
-        Image {
-            id: previewImage
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.surfaceContainerHighest
+        }
+
+        VideoOutput {
+            id: videoOut
 
             anchors.fill: parent
-            asynchronous: true
-            cache: false
-            fillMode: Image.PreserveAspectCrop
-            smooth: true
-            visible: root.scanning && root.previewRevision > 0
-            source: {
-                if (root.previewRevision <= 0 || root.previewPath.length === 0)
-                    return "";
-                return "file://" + root.previewPath + "?v=" + root.previewRevision;
-            }
-            onStatusChanged: {
-                if (root.scanning && (status === Image.Ready || status === Image.Error))
-                    previewTimer.restart();
-            }
+            fillMode: VideoOutput.PreserveAspectCrop
+            visible: root.scanning && root.streamUrl.length > 0
         }
 
         DIcon {
@@ -340,18 +300,18 @@ Column {
             name: "photo_camera"
             size: 48
             color: Theme.surfaceVariantText
-            visible: !previewImage.visible
+            visible: !videoOut.visible
         }
 
         Rectangle {
             anchors.centerIn: parent
-            width: Math.round(Math.min(parent.width, parent.height) * 0.62)
+            width: Math.round(parent.width * 0.52)
             height: width
             color: "transparent"
-            radius: Theme.cornerRadius
             border.width: 2
             border.color: Theme.primary
-            opacity: previewImage.visible ? 0.88 : 0.35
+            radius: Theme.cornerRadiusM
+            opacity: videoOut.visible ? 0.9 : 0.35
         }
     }
 
@@ -360,10 +320,10 @@ Column {
         spacing: Theme.spacingS
 
         DIcon {
+            anchors.verticalCenter: parent.verticalCenter
             name: root.scanning ? "qr_code_scanner" : "info"
             size: 18
             color: Theme.surfaceVariantText
-            anchors.verticalCenter: parent.verticalCenter
         }
 
         StyledText {
@@ -373,20 +333,6 @@ Column {
             font.pixelSize: Theme.fontSizeSmall
             wrapMode: Text.Wrap
             anchors.verticalCenter: parent.verticalCenter
-        }
-    }
-
-    Row {
-        width: parent.width
-        spacing: Theme.spacingS
-        visible: root.cameraCount > 1
-
-        DButton {
-            text: root.cameraButtonLabel
-            iconName: "cameraswitch"
-            variant: "tonal"
-            maximumWidth: root.width
-            onClicked: root.cycleCamera()
         }
     }
 }

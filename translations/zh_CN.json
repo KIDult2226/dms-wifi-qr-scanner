@@ -64,5 +64,20 @@
     },
     "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": {
         "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": "需要 GStreamer (gst-launch-1.0) 和 PipeWire (pw-dump)。"
+    },
+    "Uses Braun on Y900, otherwise GStreamer/libcamera or V4L2, plus Qt Multimedia for the live preview.": {
+        "Uses Braun on Y900, otherwise GStreamer/libcamera or V4L2, plus Qt Multimedia for the live preview.": "Y900 上使用 Braun，其他设备使用 GStreamer/libcamera 或 V4L2；实时预览需要 Qt Multimedia。"
+    },
+    "Cancel": {
+        "Cancel": "取消"
+    },
+    "Switch camera": {
+        "Switch camera": "切换摄像头"
+    },
+    "Camera preview unavailable": {
+        "Camera preview unavailable": "摄像头预览不可用"
+    },
+    "Camera helper is unavailable": {
+        "Camera helper is unavailable": "摄像头辅助程序不可用"
     }
 }

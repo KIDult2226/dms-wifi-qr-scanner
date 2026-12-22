@@ -1,27 +1,26 @@
 {
-  "id": "wifiQRScanner",
-  "name": "Wi-Fi QR Scanner",
-  "description": "Scan Wi-Fi QR codes with the front or rear camera and connect using the existing network service.",
-  "version": "1.1.0",
-  "license": "MIT",
-  "author": "KIDult2226",
-  "icon": "qr_code_scanner",
-  "type": "widget",
-  "capabilities": [
-    "dankbar-widget",
-    "control-center",
-    "network"
-  ],
-  "component": "./WifiQRScannerWidget.qml",
-  "settings": "./WifiQRScannerSettings.qml",
-  "requires_dms": ">=2.2.0",
-  "dependencies": [
-    "gst-launch-1.0",
-    "pw-dump"
-  ],
-  "permissions": [
-    "settings_read",
-    "settings_write",
-    "process"
-  ]
+    "id": "wifiQRScanner",
+    "name": "Wi-Fi QR Scanner",
+    "description": "Scan Wi-Fi QR codes with the front or rear camera and connect using the existing network service.",
+    "version": "1.2.1",
+    "license": "MIT",
+    "author": "KIDult2226",
+    "icon": "qr_code_scanner",
+    "type": "daemon",
+    "capabilities": [
+        "wifi-qr-scanner",
+        "daemon"
+    ],
+    "component": "./WifiQRScannerDaemon.qml",
+    "settings": "./WifiQRScannerSettings.qml",
+    "requires_dms": ">=2.2.0",
+    "dependencies": [
+        "gst-launch-1.0",
+        "pw-dump"
+    ],
+    "permissions": [
+        "settings_read",
+        "settings_write",
+        "process"
+    ]
 }
