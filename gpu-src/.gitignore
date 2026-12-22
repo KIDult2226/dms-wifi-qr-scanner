@@ -1,0 +1,9 @@
+Makefile
+.obj/
+.moc/
+.rcc/
+.qmake.stash
+libwifigpu.so
+moc_*.cpp
+qrc_*.cpp
+*.o

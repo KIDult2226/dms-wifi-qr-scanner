@@ -1,0 +1,10 @@
+QT += quick qml gui-private
+TEMPLATE = lib
+CONFIG += plugin release c++17
+TARGET = wifigpu
+HEADERS += wifigpu.h
+SOURCES += wifigpu.cpp plugin.cpp
+RESOURCES += shaders.qrc
+OBJECTS_DIR = .obj
+MOC_DIR = .moc
+RCC_DIR = .rcc

@@ -65,8 +65,8 @@
     "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": {
         "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": "需要 GStreamer (gst-launch-1.0) 和 PipeWire (pw-dump)。"
     },
-    "Uses Braun on Y900, otherwise GStreamer/libcamera or V4L2, plus Qt Multimedia for the live preview.": {
-        "Uses Braun on Y900, otherwise GStreamer/libcamera or V4L2, plus Qt Multimedia for the live preview.": "Y900 上使用 Braun，其他设备使用 GStreamer/libcamera 或 V4L2；实时预览需要 Qt Multimedia。"
+    "Uses Braun GPU ISP on Y900, otherwise GStreamer/libcamera or V4L2; the preview is rendered directly through a Qt Quick RHI GPU texture.": {
+        "Uses Braun GPU ISP on Y900, otherwise GStreamer/libcamera or V4L2; the preview is rendered directly through a Qt Quick RHI GPU texture.": "Y900 上使用 Braun GPU ISP,其他设备使用 GStreamer/libcamera 或 V4L2;预览通过 Qt Quick RHI GPU 纹理直接渲染。"
     },
     "Cancel": {
         "Cancel": "取消"

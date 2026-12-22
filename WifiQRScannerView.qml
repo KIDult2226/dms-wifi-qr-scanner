@@ -1,9 +1,7 @@
 import QtQuick
-import QtMultimedia
 import Quickshell.Io
 import qs.Common
 import qs.DCommon.Widgets
-import qs.Modules.Settings.Widgets
 import qs.Services
 import qs.Widgets
 import "WifiQRFormat.js" as WifiQRFormat
@@ -16,13 +14,15 @@ Column {
     property string cameraPreference: "auto"
     property bool scanning: false
     property bool _restartPending: false
-    property string streamUrl: ""
+    property string framesPath: ""
+    property string gpuQml: ""
     property string statusText: defaultStatus
     property string activeCameraDescription: ""
     property string activeCameraFacing: ""
     property int cameraCount: 0
     property string lastRejectedText: ""
 
+    readonly property bool previewActive: scanning && framesPath.length > 0 && previewLoader.status === Loader.Ready
     readonly property string defaultStatus: I18n.trFor("wifiQRScanner", "Point the camera at a Wi-Fi QR code")
     readonly property string cameraButtonLabel: {
         const facing = activeCameraFacing || (cameraPreference === "rear" ? "rear" : (cameraPreference === "front" ? "front" : ""));
@@ -68,7 +68,8 @@ Column {
         }
         lastRejectedText = "";
         statusText = defaultStatus;
-        streamUrl = "";
+        framesPath = "";
+        gpuQml = "";
         scanning = true;
         statusResetTimer.stop();
         scanProcess.running = true;
@@ -76,8 +77,8 @@ Column {
 
     function stopScanning() {
         statusResetTimer.stop();
-        player.stop();
-        streamUrl = "";
+        framesPath = "";
+        gpuQml = "";
         if (scanProcess.running)
             scanProcess.running = false;
         scanning = false;
@@ -103,8 +104,8 @@ Column {
         if (!scanning)
             return;
         scanning = false;
-        streamUrl = "";
-        player.stop();
+        framesPath = "";
+        gpuQml = "";
         statusResetTimer.stop();
         if (statusText === defaultStatus || statusText.length === 0) {
             if (exitCode !== 0)
@@ -129,11 +130,12 @@ Column {
             cameraCount = message.count || 0;
             if (scanning)
                 statusText = defaultStatus;
-        } else if (message.event === "stream") {
+        } else if (message.event === "frames") {
             if (scanning) {
-                streamUrl = message.url || "";
-                if (streamUrl.length > 0)
-                    player.play();
+                framesPath = message.shm_path || "";
+                gpuQml = message.gpu_qml || "";
+                if (gpuQml.length === 0)
+                    showTransientStatus(I18n.trFor("wifiQRScanner", "Camera preview unavailable"));
             }
         } else if (message.event === "qr") {
             handleDecodedText(message.text || "");
@@ -233,21 +235,6 @@ Column {
         stopScanning();
     }
 
-    MediaPlayer {
-        id: player
-
-        source: root.streamUrl
-        videoOutput: videoOut
-        autoPlay: true
-        loops: MediaPlayer.Infinite
-        onErrorOccurred: (error, errorString) => {
-            if (!root.scanning || root.streamUrl.length === 0)
-                return;
-            console.warn("wifi-qr-camera: preview error:", error, errorString);
-            root.showTransientStatus(I18n.trFor("wifiQRScanner", "Camera preview unavailable"));
-        }
-    }
-
     Process {
         id: scanProcess
 
@@ -275,24 +262,31 @@ Column {
         }
     }
 
-    RoundedClip {
+    Rectangle {
         id: previewBox
 
         width: root.width
         height: Math.min(Math.round(root.width * 0.75), 320)
         radius: Theme.cornerRadiusM
+        color: Theme.surfaceContainerHighest
+        clip: true
 
-        Rectangle {
+        Loader {
+            id: previewLoader
+
             anchors.fill: parent
-            color: Theme.surfaceContainerHighest
+            source: root.gpuQml
+            onStatusChanged: {
+                if (status === Loader.Error && root.scanning && root.gpuQml.length > 0)
+                    root.showTransientStatus(I18n.trFor("wifiQRScanner", "Camera preview unavailable"));
+            }
         }
 
-        VideoOutput {
-            id: videoOut
-
-            anchors.fill: parent
-            fillMode: VideoOutput.PreserveAspectCrop
-            visible: root.scanning && root.streamUrl.length > 0
+        Binding {
+            target: previewLoader.item
+            property: "shmPath"
+            value: (root.scanning && root.framesPath.length > 0) ? root.framesPath : ""
+            when: previewLoader.item !== null
         }
 
         DIcon {
@@ -300,7 +294,7 @@ Column {
             name: "photo_camera"
             size: 48
             color: Theme.surfaceVariantText
-            visible: !videoOut.visible
+            visible: !root.previewActive
         }
 
         Rectangle {
@@ -311,7 +305,7 @@ Column {
             border.width: 2
             border.color: Theme.primary
             radius: Theme.cornerRadiusM
-            opacity: videoOut.visible ? 0.9 : 0.35
+            opacity: root.previewActive ? 0.9 : 0.35
         }
     }
 

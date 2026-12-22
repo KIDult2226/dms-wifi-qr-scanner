@@ -37,6 +37,8 @@ type helperEvent struct {
 	Message string       `json:"message,omitempty"`
 	Text    string       `json:"text,omitempty"`
 	URL     string       `json:"url,omitempty"`
+	ShmPath string       `json:"shm_path,omitempty"`
+	GpuQml  string       `json:"gpu_qml,omitempty"`
 	Camera  *cameraInfo  `json:"camera,omitempty"`
 	Count   int          `json:"count,omitempty"`
 	Cameras []cameraInfo `json:"cameras,omitempty"`
@@ -280,21 +282,6 @@ func decodeQR(img image.Image) string {
 	return result.GetText()
 }
 
-func writePreviewBytes(path string, jpg []byte) error {
-	if path == "" {
-		return nil
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, jpg, 0o600); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
 func gstPipelineArgs(camera cameraInfo, width, height, fps int) []string {
 	args := []string{"-q"}
 	outCaps := fmt.Sprintf("video/x-raw,format=RGBA,width=%d,height=%d,framerate=%d/1", width, height, fps)
@@ -406,7 +393,7 @@ func (b *limitedBuffer) Len() int {
 	return len(strings.TrimSpace(b.buf.String()))
 }
 
-func runScan(prefer, previewPath string, width, height, fps int) error {
+func runScan(prefer string, width, height, fps int) error {
 	cameras := listCameras()
 	camera, err := chooseCamera(cameras, prefer)
 	if err != nil {
@@ -414,31 +401,22 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 		return err
 	}
 	if camera.Backend == "braun" {
-		return runBraunScan(camera, len(cameras), previewPath, width, height)
+		return runBraunScan(camera, len(cameras), width, height)
 	}
 	if width <= 0 || height <= 0 || fps <= 0 {
 		return errors.New("invalid capture size or frame rate")
 	}
-	if previewPath != "" {
-		_ = os.Remove(previewPath)
-		_ = os.Remove(previewPath + ".tmp")
-		defer func() {
-			_ = os.Remove(previewPath + ".tmp")
-			_ = os.Remove(previewPath)
-		}()
-	}
-	hub, err := startMJPEGHub()
+	gpuQml, err := gpuPreviewSourceURL()
 	if err != nil {
 		emit(helperEvent{Event: "error", Message: err.Error()})
 		return err
 	}
-	defer hub.Close()
-	var encoder *previewEncoder
-	defer func() {
-		if encoder != nil {
-			encoder.Close()
-		}
-	}()
+	shm, err := newSharedFrames(width, height, shmFormatRGBA)
+	if err != nil {
+		emit(helperEvent{Event: "error", Message: "shared frames: " + err.Error()})
+		return err
+	}
+	defer shm.Close()
 	qr := newQRWorker()
 	defer qr.Close()
 
@@ -475,7 +453,7 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 	}()
 
 	emit(helperEvent{Event: "ready", Camera: &camera, Count: len(cameras)})
-	emit(helperEvent{Event: "stream", URL: hub.url})
+	emit(helperEvent{Event: "frames", ShmPath: shm.Path(), GpuQml: gpuQml})
 
 	frameSize := width * height * 4
 	frame := make([]byte, frameSize)
@@ -498,35 +476,11 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 			emit(helperEvent{Event: "error", Message: message})
 			return fmt.Errorf("%s", message)
 		}
+		shm.Publish(frame)
 		now := time.Now()
-		if hub.HasClients() || previewPath != "" {
-			if encoder == nil {
-				encoder, err = startPreviewEncoder(hub, "RGBA", width, height, width, height, fps, previewPath)
-				if err != nil {
-					message := "preview encoder: " + err.Error()
-					emit(helperEvent{Event: "error", Message: message})
-					return fmt.Errorf("%s", message)
-				}
-			}
-			if err := encoder.WriteFrame(frame); err != nil {
-				message := "preview encoder: " + err.Error()
-				emit(helperEvent{Event: "error", Message: message})
-				return fmt.Errorf("%s", message)
-			}
-		}
 		if lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond {
 			qr.Submit(frame, width, height)
 			lastQRSubmit = now
-		}
-		if encoder != nil {
-			if encoder.PreviewReady() {
-				emit(helperEvent{Event: "preview"})
-			}
-			if err := encoder.Err(); err != nil {
-				message := "preview encoder: " + err.Error()
-				emit(helperEvent{Event: "error", Message: message})
-				return fmt.Errorf("%s", message)
-			}
 		}
 		for {
 			text, ok := qr.Result()
@@ -570,14 +524,13 @@ func runDecode(path string) error {
 
 func main() {
 	var (
-		listFlag    = flag.Bool("list", false, "list available cameras as JSON")
-		scanFlag    = flag.Bool("scan", false, "capture frames and scan for a Wi-Fi QR code")
-		decodeFlag  = flag.String("decode", "", "decode a QR code from an image file and exit")
-		preferFlag  = flag.String("prefer", "auto", "camera preference: auto, front, or rear")
-		previewFlag = flag.String("preview", "", "path for the latest JPEG preview frame")
-		widthFlag   = flag.Int("width", 640, "capture width")
-		heightFlag  = flag.Int("height", 480, "capture height")
-		fpsFlag     = flag.Int("fps", 25, "capture frame rate")
+		listFlag   = flag.Bool("list", false, "list available cameras as JSON")
+		scanFlag   = flag.Bool("scan", false, "capture frames and scan for a Wi-Fi QR code")
+		decodeFlag = flag.String("decode", "", "decode a QR code from an image file and exit")
+		preferFlag = flag.String("prefer", "auto", "camera preference: auto, front, or rear")
+		widthFlag  = flag.Int("width", 640, "capture width")
+		heightFlag = flag.Int("height", 480, "capture height")
+		fpsFlag    = flag.Int("fps", 25, "capture frame rate")
 	)
 	flag.Parse()
 
@@ -593,7 +546,7 @@ func main() {
 		return
 	}
 	if *scanFlag {
-		if err := runScan(*preferFlag, *previewFlag, *widthFlag, *heightFlag, *fpsFlag); err != nil {
+		if err := runScan(*preferFlag, *widthFlag, *heightFlag, *fpsFlag); err != nil {
 			os.Exit(1)
 		}
 		return

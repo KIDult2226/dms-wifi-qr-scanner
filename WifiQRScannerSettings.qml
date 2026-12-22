@@ -32,7 +32,7 @@ PluginSettings {
     StyledText {
         width: parent.width
         wrapMode: Text.Wrap
-        text: I18n.trFor("wifiQRScanner", "Uses Braun on Y900, otherwise GStreamer/libcamera or V4L2, plus Qt Multimedia for the live preview.")
+        text: I18n.trFor("wifiQRScanner", "Uses Braun GPU ISP on Y900, otherwise GStreamer/libcamera or V4L2; the preview is rendered directly through a Qt Quick RHI GPU texture.")
         color: Theme.surfaceVariantText
         font.pixelSize: Theme.fontSizeSmall
     }

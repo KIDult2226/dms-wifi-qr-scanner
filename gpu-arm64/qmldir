@@ -1,0 +1,2 @@
+module DmsWifiQRGpu
+plugin wifigpu

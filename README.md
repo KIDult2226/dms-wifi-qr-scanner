@@ -2,67 +2,74 @@
 
 A DMS daemon plugin that scans Wi-Fi QR codes from the front or rear camera and connects through DMS's existing network service.
 
-The scanner is invoked from the existing **Network** panel QR button, not from a separate widget or Control Center tile. The plugin registers the `wifi-qr-scanner` capability; DMS calls `PluginService.invokeCapability("wifi-qr-scanner", "showScanner")` from the Network panel button and opens the plugin's modal. If no such plugin is installed or enabled, DMS falls back to its built-in scanner.
+The scanner is invoked from the existing **Network** panel QR button, not from a separate widget or Control Center tile. The plugin registers the `wifi-qr-scanner` daemon capability; DMS's Network detail button calls `PluginService.invokeCapability("wifi-qr-scanner", "showScanner")` before falling back to the built-in scanner.
 
-For automation or keybindings the daemon also exposes:
+## Architecture
 
-```bash
-dms ipc call wifiQRScanner show
-dms ipc call wifiQRScanner hide
-dms ipc call wifiQRScanner status
-```
-
-## Backends
-
-The bundled `wifi-qr-camera` helper picks the best available camera path:
-
-- **Y900 / TB522FU (Braun service)** — uses the calibrated `org.braun` camera service over D-Bus (`Connect` -> `SOCK_SEQPACKET` shared-memory preview slots). This is the same camera/ISP path as the Y900 Camera app and DroidLoom: raw CAMSS is processed with the per-device calibration (`/etc/braun/sc820acs.toml`, `ov02b10.toml`), AE/AWB/CCM/tone mapping and front-camera mirroring. Braun previews are BGRA slots (816x612 front / 800x600 rear); the helper scales them to 640x480 for a smooth MJPEG stream and decodes QR codes asynchronously with pure-Go `gozxing`.
-- **V4L2 / UVC cameras** — enumerates capture devices through `pw-dump` (or `/dev/v4l/by-id`) and captures with `gst-launch-1.0 v4l2src`, filtering out IR/metadata nodes.
-- **libcamera fallback** — uses GStreamer `libcamerasrc` with the native full-resolution stream and `videoscale` (smaller libcamera stream sizes are crops, not scaled images). If `/usr/lib/tb522fu-camera/lib` exists, the helper prepends it to `LD_LIBRARY_PATH` and sets `LIBCAMERA_IPA_MODULE_PATH` for the child process.
-
-Preview frames are served by the helper as a local `multipart/x-mixed-replace` MJPEG HTTP stream on `127.0.0.1` and rendered by Qt Multimedia `MediaPlayer` + `VideoOutput` in the modal. This keeps the preview smooth (~25-30 fps) instead of reloading JPEG files in a QML `Image`, which flickered and updated at only 2-3 fps.
-
-### GPU and CPU usage
-
-On Y900 the heavy camera image processing is already on the Adreno 830 GPU: Braun's Vulkan compute shader (`preview.wgsl`) does Bayer debayer, AWB/CCM, tone mapping, mirroring and preview scaling from the imported camera DMA-BUF into the shared-memory BGRA preview slots. The plugin helper then only transports frames into a local MJPEG stream for `QtMultimedia`.
-
-The preview transport is encoded by a GStreamer child (`fdsrc ! videoparse ! videoconvert ! videoscale ! jpegenc ! multipartmux`), which uses the SIMD-optimized GStreamer/libjpeg-turbo path. On the Y900 this is about 7.6% helper + 15.6% GStreamer encoder CPU on one core at 640x480/30fps, with DMS `MediaPlayer` decode around 2.8%. There is no usable GPU or VAAPI hardware MJPEG encoder on this platform: the Iris hardware encoder only consumes NV12 and produces H.264/H.265, and a GStreamer OpenGL upload/scale/download path benchmarked slower than the SIMD CPU path (0.398 s vs 0.202 s for 96 frames). A pure QML plugin cannot ingest raw BGRA frames into a Qt Quick texture without a compiled C++ QML item; that would be the next step only if a native texture bridge is preferred over single-directory distribution.
+- **Camera capture**
+  - **Y900 / TB522FU**: uses the Braun camera service (`org.braun.Camera1`) and its calibrated Vulkan ISP (debayer, shading, AWB/CCM, tone LUT, mirror, scaling) on the Adreno GPU. The helper reads the BGRA preview frames from Braun's shared-memory slots.
+  - **Other Linux devices**: enumerates PipeWire/libcamera or V4L2 cameras and runs a `gst-launch-1.0` capture pipeline into raw RGBA frames.
+- **GPU preview**
+  - The helper publishes raw frames into a small shared-memory ring (`dms-wifi-qr-<uid>-<pid>.shm`, 3 slots, spinlock protected) and emits a `frames` JSON event with the file path and the architecture-matched `gpu-<arch>/GpuPreview.qml` wrapper.
+  - The QML modal loads the native **`WifiQrGpuItem`** (`QQuickRhiItem`) from `gpu-amd64/libwifigpu.so` or `gpu-arm64/libwifigpu.so`. Its QRhi renderer uploads each frame as an RGBA8 texture and draws a textured quad through the active Qt Quick RHI backend (OpenGL on Y900/host). BGRA sources are swizzled in the fragment shader; no JPEG/MJPEG encoding or QtMultimedia decode is involved.
+  - The shared ring is mapped read-only by the QML item for sequence polling and read-write by the renderer only for the spinlock; pixel data is never written by the QML side.
+- **QR decoding**
+  - A background Go worker runs gozxing at ~4 fps on a 640x480 downscaled frame, so decoding never blocks the 30fps preview path.
+- **Connection**
+  - Parsed Wi-Fi QR payloads use the existing DMS `NetworkService` and `PopoutService` flows, including saved-network handling, password prompts, and error toasts.
 
 ## Requirements
 
-- DMS with plugin capability hook (`KIDult2226/DankMaterialShell` main branch); upstream DMS without the hook still uses its built-in scanner, while the plugin modal remains reachable through `dms ipc call wifiQRScanner show`.
-- `qt6-multimedia` for the live preview.
-- `gst-launch-1.0` and `pw-dump` for the libcamera/V4L2 static fallbacks.
-- On Y900: the `braun` camera service (`org.braun`, local user in the `video` group).
-- Prebuilt helper binaries ship for `x86_64` and `aarch64`; `bin/wifi-qr-camera` selects them by `uname -m`.
+- Dux Shell / DMS with plugin capability support (`PluginService.invokeCapability`; included in the `KIDult2226/DankMaterialShell` fork).
+- Qt 6.7+ with `QQuickRhiItem` (tested with Qt 6.12.1; Arch packages `qt6-base` + `qt6-declarative`).
+- Go 1.26+ to rebuild the helper.
+- `gst-launch-1.0` and `pw-dump` for non-Braun camera fallback (Y900 Braun path does not need them).
+- Architecture-matched `gpu-<arch>/libwifigpu.so` shipped in the repository; on an unsupported architecture, build it with `gpu-src/build.sh` on that machine.
 
 ## Install
 
-```bash
-git clone https://github.com/KIDult2226/dms-wifi-qr-scanner.git \
-  ~/.config/dms/plugins/wifiQRScanner
-dms ipc call plugins reload wifiQRScanner   # or restart DMS
-dms ipc call plugins enable wifiQRScanner
-```
+1. Copy or clone this repository directory to `~/.config/dms/plugins/wifiQRScanner`.
+2. Enable the plugin:
+   ```bash
+   dms ipc call plugins enable wifiQRScanner
+   ```
+3. Open the DMS Control Center -> Network panel and click the QR icon in the header. Enable **Settings -> Plugins -> Wi-Fi QR Scanner** to choose front/rear/auto camera.
+4. The plugin modal can also be controlled by IPC for automation:
+   ```bash
+   dms ipc call wifiQRScanner show
+   dms ipc call wifiQRScanner hide
+   dms ipc call wifiQRScanner status
+   ```
 
-Then click the QR scanner icon in **Control Center -> Network**. No widget or Control Center tile has to be added.
+No Control Center widget or tile is added. If the plugin is disabled, the core Network QR button falls back to the built-in QtMultimedia scanner.
 
-## Usage
+## GPU / CPU notes
 
-- Point the camera at a Wi-Fi QR code such as `WIFI:T:WPA;S:MyNetwork;P:secret;H:false;;`.
-- The camera-switch button in the scanner modal header cycles front/rear; the persistent preference is in **Settings -> Plugins -> Wi-Fi QR Scanner -> Scanner camera** (`auto`, `front`, `rear`).
-- On a valid Wi-Fi payload the helper stops the camera and the plugin calls `NetworkService.connectToWifi()`. Invalid or unsupported QR codes are reported inline without leaving the scanner.
-- On Y900, a heavily backlit scene can look dark in the Braun preview because Braun preserves window highlights; the preview remains calibrated and stable.
+On Y900 the heavy camera image processing is already on the Adreno 830 GPU inside Braun (`preview.wgsl`: Bayer debayer, AWB/CCM, tone mapping, mirroring, preview scaling from the imported camera DMA-BUF). The DMS preview path is now also GPU-rendered through `QQuickRhiItem`; there is no MJPEG encoder/decoder or QtMultimedia `MediaPlayer`/`VideoOutput` in the loop.
+
+Measured on Y900 at 816x612 source / 30fps:
+- helper process (slot copy into shared ring + 4fps QR worker): ~4% one core
+- DMS `qs` during preview: ~6.7% one core (idle ~0.5%), including the QRhi texture upload and textured-quad draw
+- no GStreamer preview encoder child and no MJPEG stream
+
+The remaining CPU cost is the CPU-visible Braun shared-memory read/copy and the Qt RHI texture upload. True zero-copy would require Braun to export a dma-buf directly into the Qt RHI texture (a native C++/Wayland bridge), which is outside this single-directory QML plugin.
 
 ## Distribution
 
-The plugin is a single directory (QML + JS + translations + Go helper source and prebuilt helper binaries). It can be cloned/copied into `~/.config/dms/plugins/wifiQRScanner`, packaged as a zip/release, or submitted to the DMS plugin registry at https://plugins.duxlabs.dev/.
+The plugin is a single directory (QML + JS + translations + Go helper binaries + `gpu-amd64/` and `gpu-arm64/` native QML modules). It can be cloned/copied directly into `~/.config/dms/plugins/wifiQRScanner`, packaged as an archive, or submitted to the DMS plugin registry.
 
-## Build the helper
+## Build
 
+Helper binaries:
 ```bash
 cd helper
-./build.sh        # writes bin/wifi-qr-camera-linux-{amd64,arm64}
+./build.sh   # writes ../bin/wifi-qr-camera-linux-{amd64,arm64}
+```
+
+GPU QML module (run on each architecture):
+```bash
+cd gpu-src
+./build.sh   # bakes shaders with qsb, builds libwifigpu.so into ../gpu-<arch>/
 ```
 
 ## License

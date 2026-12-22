@@ -1,0 +1,7 @@
+<RCC>
+    <qresource prefix="/wifgpu">
+        <file alias="camera.vert.qsb">shaders/camera.vert.qsb</file>
+        <file alias="camera.frag.qsb">shaders/camera.frag.qsb</file>
+        <file alias="camera_bgra.frag.qsb">shaders/camera_bgra.frag.qsb</file>
+    </qresource>
+</RCC>

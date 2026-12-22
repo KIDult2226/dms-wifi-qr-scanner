@@ -174,30 +174,10 @@ func braunConnectSession() (int, error) {
 	return int(fd), nil
 }
 
-func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWidth, outHeight int) error {
-	if previewPath != "" {
-		_ = os.Remove(previewPath)
-		_ = os.Remove(previewPath + ".tmp")
-		defer func() {
-			_ = os.Remove(previewPath + ".tmp")
-			_ = os.Remove(previewPath)
-		}()
-	}
+func runBraunScan(camera cameraInfo, cameraCount int, outWidth, outHeight int) error {
 	if outWidth <= 0 || outHeight <= 0 {
 		outWidth, outHeight = 640, 480
 	}
-	hub, err := startMJPEGHub()
-	if err != nil {
-		emit(helperEvent{Event: "error", Message: err.Error()})
-		return err
-	}
-	defer hub.Close()
-	var encoder *previewEncoder
-	defer func() {
-		if encoder != nil {
-			encoder.Close()
-		}
-	}()
 	qr := newQRWorker()
 	defer qr.Close()
 	sock, err := braunConnectSession()
@@ -237,8 +217,12 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 		srcWidth     int
 		srcHeight    int
 		scaleX       []int
+		shm          *sharedFrames
 	)
 	defer func() {
+		if shm != nil {
+			shm.Close()
+		}
 		if mapped != nil {
 			_ = unix.Munmap(mapped)
 		}
@@ -312,7 +296,6 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 				if !readySent {
 					readySent = true
 					emit(helperEvent{Event: "ready", Camera: &camera, Count: cameraCount})
-					emit(helperEvent{Event: "stream", URL: hub.url})
 				}
 			case 2: // Frame
 				closeBraunFDs(pkt.fds, -1)
@@ -332,24 +315,26 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 					continue
 				}
 				src := mapped[offset : offset+frameLen]
-				now := time.Now()
-				previewWanted := hub.HasClients() || previewPath != ""
-				needQR := lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond
-				if previewWanted && encoder == nil {
-					encoder, err = startPreviewEncoder(hub, "BGRA", width, height, outWidth, outHeight, 30, previewPath)
+				if shm == nil || shm.width != width || shm.height != height {
+					if shm != nil {
+						shm.Close()
+					}
+					var err error
+					shm, err = newSharedFrames(width, height, shmFormatBGRA)
 					if err != nil {
-						message := "preview encoder: " + err.Error()
-						emit(helperEvent{Event: "error", Message: message})
-						return fmt.Errorf("%s", message)
+						emit(helperEvent{Event: "error", Message: "shared frames: " + err.Error()})
+						return err
 					}
-				}
-				if previewWanted {
-					if err := encoder.WriteFrame(src); err != nil {
-						message := "preview encoder: " + err.Error()
-						emit(helperEvent{Event: "error", Message: message})
-						return fmt.Errorf("%s", message)
+					gpuQml, err := gpuPreviewSourceURL()
+					if err != nil {
+						emit(helperEvent{Event: "error", Message: err.Error()})
+						return err
 					}
+					emit(helperEvent{Event: "frames", ShmPath: shm.Path(), GpuQml: gpuQml})
 				}
+				shm.Publish(src)
+				now := time.Now()
+				needQR := lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond
 				if needQR {
 					if srcWidth != width || srcHeight != height || len(scaleX) != outWidth {
 						srcWidth, srcHeight = width, height
@@ -387,16 +372,6 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 				if needQR {
 					qr.Submit(outFrame, outWidth, outHeight)
 					lastQRSubmit = now
-				}
-				if encoder != nil {
-					if encoder.PreviewReady() {
-						emit(helperEvent{Event: "preview"})
-					}
-					if err := encoder.Err(); err != nil {
-						message := "preview encoder: " + err.Error()
-						emit(helperEvent{Event: "error", Message: message})
-						return fmt.Errorf("%s", message)
-					}
 				}
 				for {
 					text, ok := qr.Result()
