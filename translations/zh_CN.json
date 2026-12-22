@@ -1,0 +1,68 @@
+{
+    "Scan Wi-Fi QR code": {
+        "Scan Wi-Fi QR code": "扫码连接 Wi-Fi"
+    },
+    "Point the camera at a Wi-Fi QR code": {
+        "Point the camera at a Wi-Fi QR code": "将摄像头对准 Wi-Fi 二维码"
+    },
+    "Wi-Fi QR Scanner": {
+        "Wi-Fi QR Scanner": "Wi-Fi 二维码扫描"
+    },
+    "Scanner camera": {
+        "Scanner camera": "扫描摄像头"
+    },
+    "Choose front, rear, or automatic camera selection": {
+        "Choose front, rear, or automatic camera selection": "选择前置、后置或自动摄像头"
+    },
+    "Auto camera": {
+        "Auto camera": "自动选择摄像头"
+    },
+    "Front camera": {
+        "Front camera": "前置摄像头"
+    },
+    "Rear camera": {
+        "Rear camera": "后置摄像头"
+    },
+    "Camera": {
+        "Camera": "摄像头"
+    },
+    "Camera unavailable": {
+        "Camera unavailable": "摄像头不可用"
+    },
+    "Camera stopped": {
+        "Camera stopped": "摄像头已停止"
+    },
+    "Network service is unavailable": {
+        "Network service is unavailable": "网络服务不可用"
+    },
+    "Wi-Fi is disabled": {
+        "Wi-Fi is disabled": "Wi-Fi 已关闭"
+    },
+    "Not a Wi-Fi QR code": {
+        "Not a Wi-Fi QR code": "不是 Wi-Fi 二维码"
+    },
+    "WEP networks are not supported": {
+        "WEP networks are not supported": "不支持 WEP 网络"
+    },
+    "Enterprise Wi-Fi QR codes need manual setup": {
+        "Enterprise Wi-Fi QR codes need manual setup": "企业级 Wi-Fi 二维码需手动配置"
+    },
+    "Unsupported Wi-Fi QR code": {
+        "Unsupported Wi-Fi QR code": "不支持的 Wi-Fi 二维码"
+    },
+    "A Wi-Fi connection is already in progress": {
+        "A Wi-Fi connection is already in progress": "已有 Wi-Fi 连接正在进行中"
+    },
+    "Password required for %1": {
+        "Password required for %1": "%1 需要密码"
+    },
+    "Already connected to %1": {
+        "Already connected to %1": "已连接到 %1"
+    },
+    "Connecting to %1": {
+        "Connecting to %1": "正在连接 %1"
+    },
+    "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": {
+        "Requires GStreamer (gst-launch-1.0) and PipeWire (pw-dump).": "需要 GStreamer (gst-launch-1.0) 和 PipeWire (pw-dump)。"
+    }
+}

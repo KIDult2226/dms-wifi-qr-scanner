@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+arch=$(uname -m)
+case "$arch" in
+    aarch64|arm64)
+        exec "$dir/wifi-qr-camera-linux-arm64" "$@"
+        ;;
+    x86_64|amd64)
+        exec "$dir/wifi-qr-camera-linux-amd64" "$@"
+        ;;
+    *)
+        echo "{\"event\":\"error\",\"message\":\"unsupported architecture: $arch\"}"
+        exit 1
+        ;;
+esac
