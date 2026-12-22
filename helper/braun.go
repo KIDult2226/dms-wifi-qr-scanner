@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image"
 	"io"
 	"os"
 	"os/signal"
@@ -193,6 +192,12 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 		return err
 	}
 	defer hub.Close()
+	var encoder *previewEncoder
+	defer func() {
+		if encoder != nil {
+			encoder.Close()
+		}
+	}()
 	qr := newQRWorker()
 	defer qr.Close()
 	sock, err := braunConnectSession()
@@ -220,21 +225,18 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 	}()
 
 	var (
-		mapped        []byte
-		slotBytes     int
-		slotCount     int
-		opened        bool
-		readySent     bool
-		previewSent   bool
-		lastPreviewAt time.Time
-		lastQRSubmit  time.Time
-		lastText      string
-		lastTextAt    time.Time
-		outFrame      []byte
-		srcWidth      int
-		srcHeight     int
-		scaleX        []int
-		frameCounter  int
+		mapped       []byte
+		slotBytes    int
+		slotCount    int
+		opened       bool
+		readySent    bool
+		lastQRSubmit time.Time
+		lastText     string
+		lastTextAt   time.Time
+		outFrame     []byte
+		srcWidth     int
+		srcHeight    int
+		scaleX       []int
 	)
 	defer func() {
 		if mapped != nil {
@@ -331,18 +333,28 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 				}
 				src := mapped[offset : offset+frameLen]
 				now := time.Now()
-				frameCounter++
-				previewDue := hub.HasClients() || previewPath != ""
-				if previewDue && previewPath == "" && frameCounter%5 == 4 {
-					previewDue = false
-				}
+				previewWanted := hub.HasClients() || previewPath != ""
 				needQR := lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond
-				var img *image.NRGBA
-				if previewDue || needQR {
+				if previewWanted && encoder == nil {
+					encoder, err = startPreviewEncoder(hub, "BGRA", width, height, outWidth, outHeight, 30, previewPath)
+					if err != nil {
+						message := "preview encoder: " + err.Error()
+						emit(helperEvent{Event: "error", Message: message})
+						return fmt.Errorf("%s", message)
+					}
+				}
+				if previewWanted {
+					if err := encoder.WriteFrame(src); err != nil {
+						message := "preview encoder: " + err.Error()
+						emit(helperEvent{Event: "error", Message: message})
+						return fmt.Errorf("%s", message)
+					}
+				}
+				if needQR {
 					if srcWidth != width || srcHeight != height || len(scaleX) != outWidth {
 						srcWidth, srcHeight = width, height
 						scaleX = make([]int, outWidth)
-						for x := 0; x < outWidth; x++ {
+						for x := range outWidth {
 							scaleX[x] = x * width / outWidth
 						}
 					}
@@ -352,12 +364,12 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 					} else {
 						outFrame = outFrame[:dstLen]
 					}
-					// braun previews are packed BGRA; scale and convert to RGBA.
-					for y := 0; y < outHeight; y++ {
+					// braun previews are packed BGRA; scale and convert to RGBA for QR decode.
+					for y := range outHeight {
 						sy := y * height / outHeight
 						srcRow := src[sy*width*4:]
 						dstRow := outFrame[y*outWidth*4:]
-						for x := 0; x < outWidth; x++ {
+						for x := range outWidth {
 							s := srcRow[scaleX[x]*4:]
 							d := dstRow[x*4:]
 							d[0] = s[2]
@@ -366,34 +378,25 @@ func runBraunScan(camera cameraInfo, cameraCount int, previewPath string, outWid
 							d[3] = 255
 						}
 					}
-					img = &image.NRGBA{
-						Pix:    outFrame,
-						Stride: outWidth * 4,
-						Rect:   image.Rect(0, 0, outWidth, outHeight),
-					}
 				}
 				rel := make([]byte, 5)
 				rel[0] = 6
 				binary.LittleEndian.PutUint32(rel[1:], slot)
 				_ = braunSend(sock, rel)
 
-				if img != nil && previewDue {
-					if jpg, err := encodeJPEGFrame(img, 60); err == nil {
-						hub.Publish(jpg)
-						if previewPath != "" && (lastPreviewAt.IsZero() || now.Sub(lastPreviewAt) >= 250*time.Millisecond) {
-							if writePreviewBytes(previewPath, jpg) == nil {
-								lastPreviewAt = now
-								if !previewSent {
-									previewSent = true
-									emit(helperEvent{Event: "preview"})
-								}
-							}
-						}
-					}
-				}
-				if img != nil && needQR {
+				if needQR {
 					qr.Submit(outFrame, outWidth, outHeight)
 					lastQRSubmit = now
+				}
+				if encoder != nil {
+					if encoder.PreviewReady() {
+						emit(helperEvent{Event: "preview"})
+					}
+					if err := encoder.Err(); err != nil {
+						message := "preview encoder: " + err.Error()
+						emit(helperEvent{Event: "error", Message: message})
+						return fmt.Errorf("%s", message)
+					}
 				}
 				for {
 					text, ok := qr.Result()

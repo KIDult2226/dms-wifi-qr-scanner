@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"net"
 	"net/http"
 	"sync"
@@ -111,14 +109,6 @@ func (h *mjpegHub) serve(w http.ResponseWriter, r *http.Request) {
 
 func (h *mjpegHub) Close() {
 	_ = h.srv.Close()
-}
-
-func encodeJPEGFrame(img image.Image, quality int) ([]byte, error) {
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }
 
 type qrPixelFrame struct {

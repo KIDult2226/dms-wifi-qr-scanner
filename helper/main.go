@@ -433,6 +433,12 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 		return err
 	}
 	defer hub.Close()
+	var encoder *previewEncoder
+	defer func() {
+		if encoder != nil {
+			encoder.Close()
+		}
+	}()
 	qr := newQRWorker()
 	defer qr.Close()
 
@@ -476,9 +482,7 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 	reader := bufio.NewReaderSize(readPipe, frameSize)
 	lastText := ""
 	var lastTextAt time.Time
-	var lastPreviewAt time.Time
 	var lastQRSubmit time.Time
-	var previewEmitted bool
 
 	for {
 		if _, err := io.ReadFull(reader, frame); err != nil {
@@ -494,29 +498,35 @@ func runScan(prefer, previewPath string, width, height, fps int) error {
 			emit(helperEvent{Event: "error", Message: message})
 			return fmt.Errorf("%s", message)
 		}
-		img := &image.NRGBA{
-			Pix:    frame,
-			Stride: width * 4,
-			Rect:   image.Rect(0, 0, width, height),
-		}
 		now := time.Now()
 		if hub.HasClients() || previewPath != "" {
-			if jpg, err := encodeJPEGFrame(img, 60); err == nil {
-				hub.Publish(jpg)
-				if previewPath != "" && (lastPreviewAt.IsZero() || now.Sub(lastPreviewAt) >= 250*time.Millisecond) {
-					if writePreviewBytes(previewPath, jpg) == nil {
-						lastPreviewAt = now
-						if !previewEmitted {
-							previewEmitted = true
-							emit(helperEvent{Event: "preview"})
-						}
-					}
+			if encoder == nil {
+				encoder, err = startPreviewEncoder(hub, "RGBA", width, height, width, height, fps, previewPath)
+				if err != nil {
+					message := "preview encoder: " + err.Error()
+					emit(helperEvent{Event: "error", Message: message})
+					return fmt.Errorf("%s", message)
 				}
+			}
+			if err := encoder.WriteFrame(frame); err != nil {
+				message := "preview encoder: " + err.Error()
+				emit(helperEvent{Event: "error", Message: message})
+				return fmt.Errorf("%s", message)
 			}
 		}
 		if lastQRSubmit.IsZero() || now.Sub(lastQRSubmit) >= 250*time.Millisecond {
 			qr.Submit(frame, width, height)
 			lastQRSubmit = now
+		}
+		if encoder != nil {
+			if encoder.PreviewReady() {
+				emit(helperEvent{Event: "preview"})
+			}
+			if err := encoder.Err(); err != nil {
+				message := "preview encoder: " + err.Error()
+				emit(helperEvent{Event: "error", Message: message})
+				return fmt.Errorf("%s", message)
+			}
 		}
 		for {
 			text, ok := qr.Result()

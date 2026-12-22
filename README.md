@@ -22,6 +22,12 @@ The bundled `wifi-qr-camera` helper picks the best available camera path:
 
 Preview frames are served by the helper as a local `multipart/x-mixed-replace` MJPEG HTTP stream on `127.0.0.1` and rendered by Qt Multimedia `MediaPlayer` + `VideoOutput` in the modal. This keeps the preview smooth (~25-30 fps) instead of reloading JPEG files in a QML `Image`, which flickered and updated at only 2-3 fps.
 
+### GPU and CPU usage
+
+On Y900 the heavy camera image processing is already on the Adreno 830 GPU: Braun's Vulkan compute shader (`preview.wgsl`) does Bayer debayer, AWB/CCM, tone mapping, mirroring and preview scaling from the imported camera DMA-BUF into the shared-memory BGRA preview slots. The plugin helper then only transports frames into a local MJPEG stream for `QtMultimedia`.
+
+The preview transport is encoded by a GStreamer child (`fdsrc ! videoparse ! videoconvert ! videoscale ! jpegenc ! multipartmux`), which uses the SIMD-optimized GStreamer/libjpeg-turbo path. On the Y900 this is about 7.6% helper + 15.6% GStreamer encoder CPU on one core at 640x480/30fps, with DMS `MediaPlayer` decode around 2.8%. There is no usable GPU or VAAPI hardware MJPEG encoder on this platform: the Iris hardware encoder only consumes NV12 and produces H.264/H.265, and a GStreamer OpenGL upload/scale/download path benchmarked slower than the SIMD CPU path (0.398 s vs 0.202 s for 96 frames). A pure QML plugin cannot ingest raw BGRA frames into a Qt Quick texture without a compiled C++ QML item; that would be the next step only if a native texture bridge is preferred over single-directory distribution.
+
 ## Requirements
 
 - DMS with plugin capability hook (`KIDult2226/DankMaterialShell` main branch); upstream DMS without the hook still uses its built-in scanner, while the plugin modal remains reachable through `dms ipc call wifiQRScanner show`.

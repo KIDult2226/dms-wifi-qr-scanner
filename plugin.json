@@ -2,7 +2,7 @@
     "id": "wifiQRScanner",
     "name": "Wi-Fi QR Scanner",
     "description": "Scan Wi-Fi QR codes with the front or rear camera and connect using the existing network service.",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "license": "MIT",
     "author": "KIDult2226",
     "icon": "qr_code_scanner",
