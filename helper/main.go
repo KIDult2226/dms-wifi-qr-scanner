@@ -28,6 +28,7 @@ type cameraInfo struct {
 	Target      string `json:"target"`
 	Description string `json:"description"`
 	Facing      string `json:"facing"`
+	Role        string `json:"role,omitempty"`
 	Backend     string `json:"backend"`
 	Model       string `json:"-"`
 }
@@ -255,6 +256,15 @@ func chooseCamera(cameras []cameraInfo, prefer string) (cameraInfo, error) {
 		return cameraInfo{}, errors.New("no camera found")
 	}
 	prefer = strings.ToLower(strings.TrimSpace(prefer))
+	if prefer == "rear" {
+		// The Y900 has both a rear main OV13B10 and a rear sub OV02B10.
+		// Braun's D-Bus order is not a quality order; prefer role=main.
+		for _, camera := range cameras {
+			if camera.Facing == "rear" && camera.Role == "main" {
+				return camera, nil
+			}
+		}
+	}
 	if prefer == "front" || prefer == "rear" {
 		for _, camera := range cameras {
 			if camera.Facing == prefer {

@@ -77,6 +77,7 @@ func listBraunCameras() ([]cameraInfo, error) {
 			Target:      id,
 			Description: name,
 			Facing:      facing,
+			Role:        strings.ToLower(variantString(entry, "role")),
 			Backend:     "braun",
 		})
 	}

@@ -7,7 +7,7 @@ The scanner is invoked from the existing **Network** panel QR button, not from a
 ## Architecture
 
 - **Camera capture**
-  - **Y900 / TB522FU**: uses the Braun camera service (`org.braun.Camera1`) and its calibrated Vulkan ISP (debayer, shading, AWB/CCM, tone LUT, mirror, scaling) on the Adreno GPU. The helper reads the BGRA preview frames from Braun's shared-memory slots.
+  - **Y900 / TB522FU**: uses the Braun camera service (`org.braun.Camera1`) and its calibrated Vulkan ISP (debayer, shading, AWB/CCM, tone LUT, mirror, scaling) on the Adreno GPU. The helper reads the BGRA preview frames from Braun's shared-memory slots. On devices with both rear cameras, the `rear` preference selects the camera Braun marks `role=main` (OV13B10 on Y900) rather than relying on D-Bus order.
   - **Other Linux devices**: enumerates PipeWire/libcamera or V4L2 cameras and runs a `gst-launch-1.0` capture pipeline into raw RGBA frames.
 - **GPU preview**
   - The helper publishes raw frames into a small shared-memory ring (`dms-wifi-qr-<uid>-<pid>.shm`, 3 slots, spinlock protected) and emits a `frames` JSON event with the file path and the architecture-matched `gpu-<arch>/GpuPreview.qml` wrapper.

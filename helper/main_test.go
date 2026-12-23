@@ -51,6 +51,21 @@ func TestChooseCameraPreferenceAndFallback(t *testing.T) {
 	}
 }
 
+func TestChooseCameraPrefersRearMainOverRearSub(t *testing.T) {
+	cameras := []cameraInfo{
+		{Target: "ov02b10", Facing: "rear", Role: "auxiliary"},
+		{Target: "ov13b10", Facing: "rear", Role: "main"},
+		{Target: "sc820acs", Facing: "front"},
+	}
+	if got, _ := chooseCamera(cameras, "rear"); got.Target != "ov13b10" {
+		t.Fatalf("rear preference picked %q, want rear main", got.Target)
+	}
+	noRole := []cameraInfo{{Target: "rear-a", Facing: "rear"}, {Target: "rear-b", Facing: "rear"}}
+	if got, _ := chooseCamera(noRole, "rear"); got.Target != "rear-a" {
+		t.Fatalf("rear fallback changed order: %q", got.Target)
+	}
+}
+
 func TestBackendPipelineArgs(t *testing.T) {
 	const cameraPath = "/base/soc@0/cci@ac7b000/i2c-bus@1/camera-sensor@36"
 
