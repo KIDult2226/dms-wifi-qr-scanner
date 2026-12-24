@@ -1,3 +1,16 @@
+> [!IMPORTANT]
+> **Y900 / 8E (SM8750) fork modifications** — maintained by [KIDult2226](https://github.com/KIDult2226) · part of the [Y900 / TB522FU Linux porting hub](https://github.com/KIDult2226/y900-porting).
+>
+> **通用 / Universal**
+> - DMS Network-panel Wi-Fi QR scanner daemon plugin (`wifi-qr-scanner` capability): shared-memory frame ring, `QQuickRhiItem` GPU preview, background Go/gozxing decoder (~4 fps), saved-network/password flows; PipeWire/libcamera or V4L2/GStreamer fallback for non-Braun cameras; architecture-matched `gpu-amd64`/`gpu-arm64` wrappers.
+>
+> **Y900 / 8E (SM8750) 专用 / specific**
+> - Braun `org.braun.Camera1` capture through its calibrated Vulkan ISP; `rear` preference selects the `role=main` rear camera (OV13B10 on Y900) when both rear cameras exist; 816×612@30 fps Adreno shared-memory preview; measured on Y900.
+>
+> **Branch**: `main` (`ef8c4b4`) · **Distribution**: DMS plugin directory (`~/.config/dms/plugins/wifiQRScanner`); enable via Settings → Plugins or `dms ipc call plugins enable wifiQRScanner`; no standalone package release.
+
+---
+
 # Wi-Fi QR Scanner - DMS plugin
 
 A DMS daemon plugin that scans Wi-Fi QR codes from the front or rear camera and connects through DMS's existing network service.
